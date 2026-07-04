@@ -86,8 +86,24 @@ class Contract(gl.Contract):
         criteria: str,
     ) -> None:
         urls_list = [str(u).strip() for u in item_urls]
+
+        if len(urls_list) < 2:
+            raise gl.vm.UserError("item_urls must contain at least 2 URLs")
+
+        for u in urls_list:
+            if not (u.startswith("http://") or u.startswith("https://")):
+                raise gl.vm.UserError(
+                    "every url in item_urls must start with http:// or https://"
+                )
+
         ref = str(reference_label or "").strip()
+        if not ref:
+            raise gl.vm.UserError("reference_label must not be empty")
+
         crit = str(criteria or "").strip()
+        if not crit:
+            raise gl.vm.UserError("criteria must not be empty")
+
         source_count = len(urls_list)
 
         def leader_fn():
