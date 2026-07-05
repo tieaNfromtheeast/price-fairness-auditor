@@ -154,23 +154,48 @@ pip install genlayer-test
 pytest tests/
 ```
 
-The test suite mocks every LLM and web call via `sim_installMocks`, so it
-runs deterministically without live inference. It covers:
+The test suite mocks every LLM and web call via `direct_vm.mock_web` /
+`direct_vm.mock_llm`, so it runs deterministically without live inference.
+**Verified: all 11 tests pass.**
+
+```
+$ pip install -r requirements-dev.txt
+$ pytest tests/ -v
+tests/test_price_fairness_auditor.py::test_happy_path_fair_verdict PASSED
+tests/test_price_fairness_auditor.py::test_happy_path_fraudulent_verdict_with_outlier PASSED
+tests/test_price_fairness_auditor.py::test_validator_rejects_a_different_verdict PASSED
+tests/test_price_fairness_auditor.py::test_validator_ignores_reason_wording_only PASSED
+tests/test_price_fairness_auditor.py::test_rejects_fewer_than_two_urls PASSED
+tests/test_price_fairness_auditor.py::test_rejects_invalid_url_scheme PASSED
+tests/test_price_fairness_auditor.py::test_rejects_empty_criteria PASSED
+tests/test_price_fairness_auditor.py::test_rejects_empty_reference_label PASSED
+tests/test_price_fairness_auditor.py::test_unreadable_source_yields_suspicious_not_crash PASSED
+tests/test_price_fairness_auditor.py::test_get_audit_missing_id_raises PASSED
+tests/test_price_fairness_auditor.py::test_get_all_audits_and_count_accumulate PASSED
+11 passed
+```
+
+It covers:
 
 - A `FAIR` happy path across 3 sources.
 - A `FRAUDULENT` happy path with a correctly identified outlier index.
-- Rejection of fewer than 2 URLs.
-- Rejection of an invalid URL scheme.
-- Rejection of empty criteria.
+- **The core "meaning, not format" property**: a validator that
+  independently reaches a *different* verdict is rejected
+  (`test_validator_rejects_a_different_verdict`), while a validator that
+  reaches the *same* verdict with different wording in `reason` is still
+  accepted (`test_validator_ignores_reason_wording_only`).
+- Rejection of fewer than 2 URLs, an invalid URL scheme, and empty
+  criteria/reference_label.
 - An unreadable source producing `SUSPICIOUS` (low confidence) instead of
   crashing or defaulting to fraud.
-- `get_audit` raising on an unknown id.
+- `get_audit` raising on an unknown id, and count/list accumulation across
+  multiple audits.
 
-> If your installed `genlayer-test` version exposes different fixture or
-> deploy-helper names than `get_contract_factory`/`default_account` shown
-> here, only the `deploy_contract()` helper at the top of the test file
-> needs to change — the test bodies and mock payloads are independent of
-> that detail.
+`conftest.py` includes one required fixture: `genlayer-test` 0.29.2's
+direct-mode runner reloads the contract module per test but leaves a
+process-wide "only one contract is allowed" registry set from the first
+test, so an autouse fixture resets it between tests. This is a test-harness
+detail only; it does not change contract behavior.
 
 ## Deploying on GenLayer Studio
 
