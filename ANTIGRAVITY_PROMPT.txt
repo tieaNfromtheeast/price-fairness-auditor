@@ -1,0 +1,177 @@
+# PROMPT GỬI ANTIGRAVITY — BUILD "PriceFairnessAuditor" (GenLayer Intelligent Contract)
+
+Bạn là một kỹ sư blockchain chuyên về **GenLayer** — một Layer-1 blockchain đặt AI ngay tại tầng đồng thuận (consensus layer). Nhiệm vụ của bạn là viết một **Intelligent Contract** hoàn chỉnh, có thể deploy thành công trên GenLayer Studio, để nộp cho mục "Intelligent Contracts" của GenLayer Builder Program (portal.genlayer.foundation).
+
+Đọc kỹ toàn bộ ngữ cảnh dưới đây trước khi viết bất kỳ dòng code nào. Đây không phải một task code thông thường — GenLayer có runtime riêng (GenVM) với nhiều rule bắt buộc, sai một rule là deploy fail hoặc consensus fail.
+
+---
+
+## 1. BỐI CẢNH: GenLayer là gì
+
+GenLayer là blockchain L1 tự định vị là "adjudication layer cho nền kinh tế agentic". Mỗi validator node chạy một LLM riêng; mạng lưới validator hoạt động như bồi thẩm đoàn AI phi tập trung, bỏ phiếu và hội tụ kết quả kể cả cho những quyết định **chủ quan** (subjective) — thứ mà smart contract kiểu Solidity không làm được.
+
+**Intelligent Contract** = smart contract của GenLayer, viết bằng **Python**, là một class kế thừa `gl.Contract`, có thể thực thi tác vụ **non-deterministic** (gọi LLM, đọc web trực tiếp — không cần oracle).
+
+**Cơ chế đồng thuận — "Optimistic Democracy":**
+- Một validator đóng vai **leader**, đề xuất kết quả.
+- Các validator khác **validate lại bằng LLM riêng của mình**, bỏ phiếu đồng ý/không.
+- Tôi (lập trình viên) phải **tự định nghĩa** thế nào là "đồng ý" thông qua **Equivalence Principle**.
+
+**Equivalence Principle — API hiện tại (KHÔNG dùng API cũ):**
+- `gl.eq_principle.strict_eq(fn)` — đồng thuận chỉ khi kết quả giống hệt (dùng cho bool/số đã chuẩn hóa).
+- `gl.eq_principle.prompt_comparative(fn, principle="...")` — validator tự chạy lại `fn`, dùng NLP so sánh có "tương đương theo principle" không.
+- `gl.eq_principle.prompt_non_comparative(fn, task=..., criteria=...)` — validator không chạy lại, chỉ kiểm output leader có đạt criteria không.
+- **`gl.vm.run_nondet_unsafe(leader_fn, validator_fn)`** — mạnh nhất: tôi tự viết `validator_fn(leader_result) -> bool` để định nghĩa "tương đương" theo Ý NGHĨA, không phải theo format. **Đây là cách bắt buộc dùng cho contract này.**
+
+**Giới hạn của non-deterministic block:**
+- Mọi `gl.nondet.*` (gọi LLM, đọc web) phải nằm trong một **inner function**, gọi qua `run_nondet_unsafe` hoặc `eq_principle.*`.
+- Bên trong inner function KHÔNG được truy cập `self`/storage trực tiếp — phải capture giá trị cần dùng ra biến local Python thường trước khi vào inner fn (biến ngoài được tự động capture qua closure).
+- API đọc web/gọi LLM hiện tại: `gl.nondet.web.render(url, mode="text")`, `gl.nondet.exec_prompt(prompt, response_format="json")`. KHÔNG dùng API cũ (`gl.exec_prompt`, `gl.get_webpage`).
+
+---
+
+## 2. MỤC "INTELLIGENT CONTRACTS" TRÊN BUILDER PROGRAM CHẤM GÌ
+
+Đây là Contribution Type riêng trong track Builder, thang điểm 0–300. Ban giám khảo tìm:
+- **Standalone contract-primitive** — đứng một mình, KHÔNG kèm frontend/app.
+- **Consensus logic thật** — dùng đúng non-determinism, không né tránh.
+- **State design rõ ràng** — storage có cấu trúc, kiểu đúng.
+- **Validator/equivalence check có suy nghĩ** — kiểm Ý NGHĨA kết quả, không chỉ kiểm format/JSON schema.
+- **Use case tái dùng** — một primitive mà builder khác cắm vào được nhiều bài toán, không phải demo một-lần.
+- **Tài liệu/tests đầy đủ** để reviewer hiểu primitive.
+
+**BỊ LOẠI NGAY nếu:** hello-world, simple storage, thin LLM wrapper (chỉ bọc mỏng 1 lời gọi LLM), validator chỉ kiểm JSON keys/format (hai validator ra phán quyết KHÁC NHAU mà vẫn pass = hỏng), fork boilerplate đổi tên, demo "AI decides X" chung chung, hoặc có kèm frontend hoàn chỉnh (→ mục đó là Projects, không phải Intelligent Contracts).
+
+---
+
+## 3. SPEC CONTRACT CẦN BUILD: "PriceFairnessAuditor"
+
+### Mục đích (primitive, không phải app một-lần)
+Một contract nhận **≥2 URL nguồn giá** cho cùng một mặt hàng/dịch vụ, đọc nội dung trang thật (`gl.nondet.web.render`), rồi để một LLM-jour đánh giá xem giá niêm yết có **"bất thường / lệch nghiêm trọng / có dấu hiệu gian lận"** hay không — theo một **tiêu chí ngôn ngữ tự nhiên do người gọi truyền vào** (không hardcode ngưỡng %, để builder khác tự định nghĩa "bất thường" là gì cho use case của họ: chống price gouging, kiểm tra dropshipping giá ảo, audit giá niêm yết vs giá thị trường tham chiếu, v.v.)
+
+### API công khai (methods)
+1. `audit(item_urls: DynArray[str], reference_label: str, criteria: str) -> None` (`@gl.public.write`)
+   - `item_urls`: danh sách ≥2 URL (mỗi URL là 1 nguồn niêm yết giá cho cùng mặt hàng).
+   - `reference_label`: mô tả ngắn mặt hàng đang audit (vd "iPhone 15 128GB, thị trường VN").
+   - `criteria`: tiêu chí ngôn ngữ tự nhiên định nghĩa "bất thường" (vd "giá lệch quá 30% so với trung vị các nguồn còn lại, hoặc có dấu hiệu giá giả/chiêu trò giảm giá ảo").
+   - Validate: `item_urls` phải có ít nhất 2 phần tử và tất cả bắt đầu bằng `http://`/`https://`; `criteria` không rỗng → nếu sai raise `gl.vm.UserError` với message rõ ràng.
+   - Bên trong: viết `leader_fn()` đọc TẤT CẢ url trong `item_urls` (dùng `gl.nondet.web.render` cho từng url, cắt bớt nội dung mỗi trang về khoảng 3000-4000 ký tự để tránh prompt quá dài), trích giá + build một prompt LLM đóng vai "impartial pricing auditor", yêu cầu output CHỈ JSON dạng:
+     ```json
+     {"verdict": "FAIR" | "SUSPICIOUS" | "FRAUDULENT", "confidence": <0-100>, "outlier_source_index": <int hoặc -1>, "reason": "<1-2 câu>"}
+     ```
+   - `validator_fn(leader_res)`: kiểm `isinstance(leader_res, gl.vm.Return)`, parse lại JSON của leader, **validator tự chạy lại `leader_fn()` của chính mình**, so sánh: (a) verdict phải giống hệt nhau (chuẩn hóa FAIR/SUSPICIOUS/FRAUDULENT), (b) confidence phải cùng "band" (vd băng theo hàm `_band()`: <35 / 35-79 / ≥80), (c) nếu verdict != FAIR thì `outlier_source_index` phải trỏ về cùng một nguồn (hoặc cả hai cùng -1 nếu không xác định được nguồn cụ thể). Đây chính là "consensus kiểm ý nghĩa", KHÔNG so sánh câu chữ `reason`.
+   - Dùng `gl.vm.run_nondet_unsafe(leader_fn, validator_fn)` để lấy kết quả đã đồng thuận, parse JSON, lưu vào state (xem bên dưới), tăng `next_id`.
+2. `get_audit(audit_id: str) -> str` (`@gl.public.view`) — trả JSON string của 1 bản ghi audit, raise `UserError` nếu không tồn tại.
+3. `get_all_audits() -> str` (`@gl.public.view`) — trả JSON array toàn bộ audit đã lưu.
+4. `get_count(self) -> int` (`@gl.public.view`) — tổng số audit đã thực hiện.
+
+### State design
+```python
+@allow_storage
+@dataclass
+class PriceAudit:
+    reference_label: str
+    source_urls: str          # lưu dạng JSON string của list, vì TreeMap/DynArray key phải str và để đơn giản khi persist
+    criteria: str
+    verdict: str               # FAIR | SUSPICIOUS | FRAUDULENT
+    confidence: bigint         # 0..100
+    outlier_source_index: bigint   # -1 nếu không xác định, lưu dạng bigint (không dùng int)
+    reason: str
+
+class Contract(gl.Contract):
+    audits: TreeMap[str, PriceAudit]   # key = str(id)
+    next_id: bigint
+```
+- Không reassign `TreeMap()`/`DynArray()` trong `__init__` (GenVM tự khởi tạo rỗng) — chỉ set `self.next_id = bigint(0)`.
+- Mọi field số persisted PHẢI `bigint`, không `int`/`u256`.
+- `outlier_source_index` có thể âm (-1) → cân nhắc dùng `bigint` có dấu (kiểm tra GenVM có support số âm cho bigint hay không; nếu simulator không cho phép âm, đổi convention: dùng `bigint(999)` làm giá trị "không xác định" thay vì -1, và ghi rõ convention này trong docstring/README).
+
+### Edge case bắt buộc xử lý (raise `gl.vm.UserError` với message rõ)
+- `item_urls` có ít hơn 2 phần tử.
+- Có URL không bắt đầu bằng `http://`/`https://`.
+- `criteria` rỗng hoặc chỉ có khoảng trắng.
+- Một hoặc nhiều trang web render rỗng/lỗi (không raise crash cứng — cho leader_fn trả về verdict "SUSPICIOUS" với confidence thấp và reason nêu rõ "một số nguồn không đọc được", để tránh false FRAUDULENT do thiếu dữ liệu).
+- LLM trả JSON hỏng/thiếu field → có fallback parse an toàn (dùng `.get()` với default, ép kiểu trong try/except, clamp confidence về [0,100]).
+
+---
+
+## 4. CÁC RULE BẮT BUỘC KHI VIẾT FILE (vi phạm = deploy fail)
+
+### 7 rule cốt lõi
+1. Dòng 1 của file PHẢI là `# v0.2.16`; dòng 2 là `# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`. Thiếu → lỗi `Contract Queues not found`.
+2. KHÔNG reassign `TreeMap()`/`DynArray()` trong `__init__` — GenVM tự khởi tạo rỗng. Reassign → `AssertionError: TreeMap <- TreeMap`.
+3. KHÔNG dùng `float` trong chữ ký method công khai — dùng `int`/`bigint` (nhân 100 nếu cần số thập phân dạng cents).
+4. Kiểu hợp lệ cho public method CHỈ: `str, bool, bytes, int`, sized ints (`u8..u256`, `i8..i256`), `Address`, `DynArray[T]`, `TreeMap[K,V]`. Cấm `float, list[T], dict[K,V]`, generic chưa instantiate, class tự chế.
+5. Storage dùng `TreeMap`/`DynArray`, KHÔNG `dict`/`list`. Generic phải instantiate đầy đủ (`TreeMap[str, PriceAudit]` ✓, `TreeMap` trần ✗).
+6. Class PHẢI tên `Contract`, kế thừa `gl.Contract`. Một module chỉ một class `Contract`.
+7. Mọi `gl.nondet.*` PHẢI nằm trong inner function, gọi qua `gl.vm.run_nondet_unsafe(leader_fn, validator_fn)` (hoặc `gl.eq_principle.*`). Gọi trực tiếp trong thân method → crash.
+
+### Rule runtime/SDK bổ sung (R13–R26)
+- **R13**: chỉ dùng `from genlayer import *`. KHÔNG `import genlayer as gl` hay `import genlayer` (ghi đè namespace `gl`).
+- **R14**: mọi field số persisted PHẢI `bigint` (không `u256`/`int`). Chỉ cast tạm trong bộ nhớ khi gọi API ngoài.
+- **R15**: `gl.eth.send_value` không tồn tại — nếu cần gửi GEN thì dùng `gl.get_contract_at(addr).emit_transfer(value=u256(amount))` (không bắt buộc cho contract này vì không cần chuyển tiền).
+- **R16**: nếu viết test bằng gltest, write dùng fluent API: `contract.connect(acct).method(args=[...]).transact(...)`; read: `contract.method(args=[...]).call()`.
+- **R17**: PHẢI mock LLM/web trước khi chạy transaction non-deterministic trong test, dùng `sim_installMocks` với `params` là **dict trần** (không bọc list):
+  ```python
+  client.provider.make_request(method="sim_installMocks", params={
+      "llm_mocks": {".*": json.dumps({"verdict":"FAIR","confidence":90,"outlier_source_index":-1,"reason":"..."})},
+      "web_mocks": {".*": {"status":200,"body":"Mock page content with price 100 USD"}},
+  })
+  ```
+  Validator lấy payload leader qua `leader_res.calldata` sau khi kiểm `isinstance(leader_res, gl.vm.Return)`.
+- **R18**: custom storage struct PHẢI `@allow_storage @dataclass` (import `from dataclasses import dataclass`). Sai → `Could not load contract schema`.
+- **R19**: `TreeMap` key PHẢI `str`. Convert id sang `str(id)` ở biên.
+- **R20**: nếu xử lý `Address`, convert an toàn:
+  ```python
+  def _addr_str(a: Address) -> str:
+      try: return a.as_hex
+      except Exception: return str(a)
+  ```
+- **R25 — QUAN TRỌNG NHẤT**: File contract PHẢI **thuần ASCII tuyệt đối**, kể cả trong comment. Backend Studio encode source bằng `.encode("ascii")` để hex-hóa; một ký tự non-ASCII (em-dash `—`, en-dash `–`, ngoặc cong `" " ' '`, mũi tên `→`, ký tự có dấu tiếng Việt, emoji, non-breaking space) → crash `UnicodeEncodeError`, biểu hiện ra ngoài là `Could not load contract schema`. Comment mô tả trong file `.py` chỉ dùng `-` thay `—`, `->` thay `→`, ngoặc thẳng. Mọi giải thích tiếng Việt để ở README, KHÔNG để trong file `.py`.
+  Quét trước khi deploy bằng script:
+  ```bash
+  python3 -c 'import sys
+  for i,l in enumerate(open(sys.argv[1],encoding="utf-8"),1):
+      bad=[c for c in l if ord(c)>127]
+      if bad: print(f"Line {i}: {bad!r}  {l.strip()}")' contracts/price_fairness_auditor.py
+  ```
+  Không in ra gì = sạch.
+- **R26**: `from genlayer import *` nên đứng ngay dòng 3 (dưới dòng version và Depends), KHÔNG chèn comment mô tả dài giữa header và import. Docstring dài để SAU dòng import.
+
+### Layout đầu file chuẩn (bắt buộc theo đúng thứ tự)
+```python
+# v0.2.16
+# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
+from genlayer import *
+
+import json
+import typing
+from dataclasses import dataclass
+
+# PriceFairnessAuditor - a reusable GenLayer primitive.
+# (mo ta bang tieng Anh hoac ASCII thuan, dat sau import)
+```
+
+---
+
+## 5. QUY TRÌNH DEPLOY / KIỂM TRA (Antigravity phải hướng dẫn tôi làm theo đúng thứ tự)
+
+0. Chạy script quét ASCII (R25) trên file trước khi động vào Studio. Kiểm `from genlayer import *` ở đúng dòng 3 (R26).
+1. Mở `https://studio.genlayer.com/run-debug`.
+2. Settings → Reset Storage → Confirm → hard refresh (Cmd/Ctrl+Shift+R).
+3. Deploy thử một contract sanity tối thiểu trước để xác nhận môi trường ổn (tuỳ chọn).
+4. Deploy contract chính `price_fairness_auditor.py`.
+5. Click vào transaction trong sidebar, xác nhận **`Result: SUCCESS`** (không chỉ `Status: FINALIZED`).
+6. Nếu `Result: ERROR`, đọc traceback và map về đúng rule ở trên (bảng triệu chứng → nguyên nhân: `Contract Queues not found` → thiếu dòng 1; `Could not load contract schema` → kiểm R25 trước tiên, rồi R26, R18, R19; `AssertionError: TreeMap <- TreeMap` → rule #2; `TypeError: use bigint...` → R14).
+7. Nếu có thể, deploy thêm lên testnet Bradbury và đối chiếu kết quả so với Studio.
+
+---
+
+## 6. DELIVERABLES TÔI CẦN ANTIGRAVITY TRẢ VỀ
+
+1. **`contracts/price_fairness_auditor.py`** — full source code hoàn chỉnh, tuân thủ 100% các rule ở Phần 4, có comment tiếng Anh ASCII giải thích rõ ràng chỗ nondet phức tạp (đặc biệt đoạn `leader_fn`/`validator_fn`).
+2. **`tests/test_price_fairness_auditor.py`** — test bằng `gltest`, dùng `sim_installMocks` để mock web/LLM, cover: (a) happy path verdict FAIR, (b) happy path verdict FRAUDULENT với outlier_source_index đúng, (c) edge case ít hơn 2 URL → phải raise UserError, (d) edge case criteria rỗng → raise UserError, (e) edge case một URL không đọc được → verdict SUSPICIOUS thay vì crash.
+3. **`README.md`** — giải thích: (a) primitive này làm gì và giải quyết vấn đề gì, (b) API công khai với ví dụ gọi, (c) **cách consensus/validator hoạt động** — nhấn mạnh rõ đây là kiểm Ý NGHĨA (verdict + confidence band + outlier index) chứ không phải kiểm format JSON, (d) vì sao đây là primitive tái dùng (builder khác có thể cắm vào: chống price gouging, audit dropshipping, kiểm tra giá niêm yết vs giá tham chiếu, marketplace anti-fraud, v.v.) chứ không phải demo một lần, (e) hướng dẫn deploy + chạy test.
+4. Một đoạn text ngắn (~800-1000 ký tự) tôi có thể dán thẳng vào ô "Notes/Description" khi Submit Contribution trên portal.genlayer.foundation, nêu đúng 4 ý: primitive làm gì / cách consensus dùng / vì sao tái dùng được / có tests+docs.
+
+Nếu có bất kỳ điểm nào trong spec chưa rõ ràng hoặc có rủi ro xung đột với rule của GenVM, hãy nêu rõ giả định bạn chọn và lý do, thay vì tự ý bỏ qua yêu cầu.

@@ -1,0 +1,9 @@
+# Dev/test dependencies for PriceFairnessAuditor.
+#
+# genlayer-test provides the gltest CLI and the gltest.direct pytest plugin
+# (direct_deploy / direct_vm fixtures) used by tests/test_price_fairness_auditor.py.
+# Versions below are what this suite was written and last verified against;
+# install with: pip install -r requirements-dev.txt
+
+genlayer-test==0.29.2
+pytest==9.1.1
